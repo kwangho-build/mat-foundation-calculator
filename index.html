@@ -1,0 +1,229 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>매트기초 모델링 계산기</title>
+<style>body{font-family:system-ui,sans-serif;margin:0;padding:10px;font-size:15px;background:#f7f7f5}
+main{max-width:860px;margin:auto}button{padding:8px 8px;font-size:14px;border:0;border-radius:10px;background:#e5e7eb;font-weight:700;cursor:pointer}
+button.on{background:#14532d;color:#fff}.tabs{display:flex;gap:7px;margin:12px 0}.tabs button{flex:1}
+.page{display:none}.page.on{display:block}canvas{width:100%;height:auto;background:#fff;border:1px solid #ccc;border-radius:12px;touch-action:none}
+label{display:block;font-size:13px;font-weight:600;margin-top:4px}input{width:100%;box-sizing:border-box;padding:6px;font-size:15px;border:1px solid #999;border-radius:9px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:8px 12px}.out{white-space:pre-wrap;background:#fff;border-radius:12px;padding:10px;margin-top:12px}
+.row{display:flex;gap:6px;margin:4px 0}.row label{flex:1}
+.side1{display:grid;grid-template-columns:40px 90px 40px 70px 50px 110px 1fr;gap:5px;align-items:center;margin:3px 0;white-space:nowrap;background:#fff;border:1px solid #ddd;border-radius:9px;padding:5px 7px;font-size:14px}
+.side1 input{width:58px;padding:4px}.side1 select{width:auto;padding:4px;font-size:14px}
+.side1 .nm{font-weight:800;min-width:34px}.side1 .res{font-weight:600}.short{color:#b91c1c;font-weight:800}.ok{color:#14532d;font-weight:800}
+.summary{background:#14532d;color:#fff;border-radius:9px;padding:8px 10px;margin:8px 0;font-weight:700;white-space:nowrap;overflow-x:auto}</style></head><body><main>
+<h1>매트기초 모델링 계산기</h1>
+<div class="tabs">
+<button id="t1" class="on" onclick="page(1)">1. 평면도</button>
+<button id="t2" onclick="page(2)">2. 내역서용</button>
+<button id="t3" onclick="page(3)">3. 거푸집 산출</button></div>
+
+<section id="p1" class="page on">
+<p>화면을 눌러 끌거나, 점을 차례로 눌러 그리세요. 직각으로 꺾이고 빨간 점선이 원점 줄입니다.</p>
+<button onclick="clearShape()">지우기</button>
+<button onclick="undo()">한 점 취소</button>
+<button onclick="closeShape()">원점 연결</button>
+<button onclick="fit()">화면 맞춤</button>
+<canvas id="cv" width="640" height="440"></canvas>
+<div id="list"></div><div class="out" id="out1"></div></section>
+
+<section id="p2" class="page">
+<p>1페이지 면적·둘레가 자동으로 넘어옵니다.</p>
+<div class="grid">
+<div><label>면적 ㎡ (자동)</label><input id="AREA_IN" type="number" step="0.01" readonly style="background:#dbeafe;color:#1e3a8a;font-weight:700"></div>
+<div><label>둘레 m (자동)</label><input id="PER_IN" type="number" step="0.01" readonly style="background:#dcfce7;color:#14532d;font-weight:700"></div>
+<div><label>두께 m</label><input id="H" type="number" value="0.8" step="0.05" oninput="calc()"></div>
+<div><label>콘크리트 규격</label><input id="CS" value="25-24-150" oninput="calc()"></div>
+<div><label>단열제 두께 mm</label><input id="IT" type="number" value="50" step="10" oninput="calc()"></div>
+</div><div class="out" id="out2"></div>
+<button onclick="copyText('out2')">내역서용 복사</button></section>
+
+<section id="p3" class="page">
+<div id="sideRows"></div>
+<div id="summary"></div>
+<p>평면도 모서리를 클릭하면 아웃코너 ↔ 인코너로 바뀝니다. 인코너는 그 폭만큼 양쪽 변에서 빼고 셉니다. 아웃코너 앵글은 면을 차지하지 않아 빼지 않습니다.</p>
+<canvas id="cv3" onclick="cornerClick(event)" width="900" height="560"></canvas>
+<button onclick="copyOut3()">거푸집 산출 복사</button></section>
+</main><script>
+let pts=[],names=[],drag=null,closed=false,AREA=0,PER=0,SCALE=40;
+let sideState=[]; // 변별 {h, spec, corner(우측), cornerSpec}
+let copy3='', cv3pts=[];
+const c=document.getElementById('cv');const ABC='ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+const fmt=n=>{let s=n.toFixed(2);if(s.endsWith('0'))s=s.slice(0,-1);if(s.endsWith('.0'))s=s.slice(0,-2);return s+'m'};
+const $=id=>document.getElementById(id),v=id=>parseFloat($(id).value)||0;
+const FORM_SPECS=['0.6×1.2','0.6×0.9','0.6×0.6','0.5×1.2','0.45×1.2','0.4×1.2','0.3×1.2','0.2×1.2'];
+const OUT_SPECS=['65×65×1200','65×65×600','65×65×2400'];
+const IN_SPECS=['100×100×1200','100×150×1200','100×200×1200','150×150×1200','150×200×1200','200×200×1200','100×100×600','200×200×600'];
+function defaultSide(){return{h:0.8,spec:'0.6×1.2',corner:'아웃코너',cornerSpec:'65×65×1200'}}
+function ensureSides(n){
+  while(sideState.length<n)sideState.push(defaultSide());
+  // 처음 그릴 때만: 꺾인 안쪽(오목) 모서리는 인코너로 자동 표시
+  if(pts.length>2&&!ensureSides.done){
+    let s=0;for(let i=0;i<pts.length;i++){const a=pts[i],b=pts[(i+1)%pts.length];s+=a[0]*b[1]-b[0]*a[1]}
+    for(let i=0;i<n;i++){const vi=(i+1)%pts.length;
+      const a=pts[(vi-1+pts.length)%pts.length],b=pts[vi],cc=pts[(vi+1)%pts.length];
+      const cross=(b[0]-a[0])*(cc[1]-b[1])-(b[1]-a[1])*(cc[0]-b[0]);
+      if(Math.abs(cross)>=1&&(s>0)!==(cross>0)){sideState[i].corner='인코너';sideState[i].cornerSpec='100×100×1200'}}
+    ensureSides.done=true;
+  }
+}
+function save(){try{localStorage.setItem('matCalc',JSON.stringify({pts,names,closed,SCALE,sideState}))}catch(e){}}
+function load(){try{const d=JSON.parse(localStorage.getItem('matCalc'));if(d&&d.pts&&d.pts.length){pts=d.pts;names=d.names||[];closed=!!d.closed;SCALE=d.SCALE||40;sideState=d.sideState||[];ensureSides.done=true;return true}}catch(e){}return false}
+function clearShape(){pts=[];names=[];closed=false;sideState=[];ensureSides.done=false;SCALE=40;save();draw()}
+function cornerClick(e){const c3=$('cv3'),r=c3.getBoundingClientRect();
+ const x=(e.clientX-r.left)*c3.width/r.width,y=(e.clientY-r.top)*c3.height/r.height;
+ let best=-1,bd=1e9;cv3pts.forEach((q,i)=>{const d=Math.hypot(q[0]-x,q[1]-y);if(d<bd){bd=d;best=i}});
+ if(best>=0&&bd<45&&pts.length>2){
+   const si=(best-1+pts.length)%pts.length; // 이 모서리는 si변의 우측
+   ensureSides(pts.length);
+   const st=sideState[si];
+   if(st.corner==='인코너'){st.corner='아웃코너';st.cornerSpec='65×65×1200'}
+   else{st.corner='인코너';st.cornerSpec='100×100×1200'}
+   save();calc()}}
+function page(n){[1,2,3].forEach(i=>{$('p'+i).classList.toggle('on',i===n);$('t'+i).classList.toggle('on',i===n)});calc();draw()}
+function pos(e){const r=c.getBoundingClientRect();return[(e.clientX-r.left)*c.width/r.width,(e.clientY-r.top)*c.height/r.height]}
+function snap(p){
+ if(pts.length>2&&Math.hypot(p[0]-pts[0][0],p[1]-pts[0][1])<35)return[...pts[0]];
+ if(!pts.length)return[Math.round(p[0]/40)*40,Math.round(p[1]/40)*40];
+ const last=pts[pts.length-1];let q=[Math.round(p[0]/10)*10,Math.round(p[1]/10)*10];
+ if(Math.abs(q[0]-last[0])<Math.abs(q[1]-last[1]))q[0]=last[0];else q[1]=last[1];
+ if(Math.abs(q[0]-pts[0][0])<25)q[0]=pts[0][0];
+ if(Math.abs(q[1]-pts[0][1])<25)q[1]=pts[0][1];
+ return q}
+c.addEventListener('pointerdown',e=>{if(!closed){c.setPointerCapture(e.pointerId);drag=snap(pos(e));draw()}});
+c.addEventListener('pointermove',e=>{if(drag){drag=snap(pos(e));draw()}});
+c.addEventListener('pointerup',()=>{if(drag){
+ if(pts.length>2&&drag[0]===pts[0][0]&&drag[1]===pts[0][1]){closeShape();drag=null;return}
+ pts.push(drag);drag=null;
+ if(pts.length>1&&names.length<pts.length-1)names.push(ABC[names.length%26]+'변');save();draw()}});
+function undo(){closed=false;pts.pop();names=names.slice(0,Math.max(0,pts.length-1));sideState=sideState.slice(0,Math.max(0,pts.length-1));save();draw()}
+function closeShape(){if(pts.length>2){closed=true;
+ if(names.length<pts.length)names.push(ABC[names.length%26]+'변');save();draw()}}
+function setLen(i,val){const L=parseFloat(val)||0,a=pts[i],b=pts[(i+1)%pts.length];if(!a||!b)return;
+ const dx=b[0]-a[0],dy=b[1]-a[1],d=Math.hypot(dx,dy)||1;
+ const nb=[a[0]+dx/d*L*SCALE,a[1]+dy/d*L*SCALE],sh=[nb[0]-b[0],nb[1]-b[1]];
+ if(i+1<pts.length)for(let j=i+1;j<pts.length;j++)pts[j]=[pts[j][0]+sh[0],pts[j][1]+sh[1]];save();draw()}
+function fit(){if(pts.length<2)return;
+ const xs=pts.map(q=>q[0]),ys=pts.map(q=>q[1]);
+ const minX=Math.min(...xs),maxX=Math.max(...xs),minY=Math.min(...ys),maxY=Math.max(...ys);
+ const s=Math.min((c.width-160)/Math.max(maxX-minX,1),(c.height-160)/Math.max(maxY-minY,1),1);
+ pts=pts.map(q=>[80+(q[0]-minX)*s,80+(q[1]-minY)*s]);SCALE*=s;save();draw()}
+function draw(){
+ const x=c.getContext('2d');x.clearRect(0,0,c.width,c.height);
+ x.strokeStyle='#e5e7eb';x.lineWidth=1;
+ for(let i=0;i<c.width;i+=40){x.beginPath();x.moveTo(i,0);x.lineTo(i,c.height);x.stroke()}
+ for(let i=0;i<c.height;i+=40){x.beginPath();x.moveTo(0,i);x.lineTo(c.width,i);x.stroke()}
+ if(pts.length){x.strokeStyle='#dc2626';x.setLineDash([6,6]);
+  x.beginPath();x.moveTo(pts[0][0],0);x.lineTo(pts[0][0],c.height);x.stroke();
+  x.beginPath();x.moveTo(0,pts[0][1]);x.lineTo(c.width,pts[0][1]);x.stroke();x.setLineDash([])}
+ const all=drag?[...pts,drag]:pts;
+ if(all.length>1){x.beginPath();all.forEach((q,i)=>i?x.lineTo(q[0],q[1]):x.moveTo(q[0],q[1]));
+  if(closed)x.closePath();x.fillStyle='rgba(147,197,253,0.4)';x.fill();x.strokeStyle='#111';x.lineWidth=2;x.stroke()}
+ x.font='15px system-ui';x.textAlign='center';
+ const n=closed?pts.length:Math.max(0,pts.length-1);
+ for(let i=0;i<n;i++){const a=pts[i],b=pts[(i+1)%pts.length],len=Math.hypot(b[0]-a[0],b[1]-a[1])/SCALE;
+  const mx=(a[0]+b[0])/2,my=(a[1]+b[1])/2;
+  let nx=-(b[1]-a[1]),ny=(b[0]-a[0]);const d=Math.hypot(nx,ny)||1;nx/=d;ny/=d;
+  const cx=pts.reduce((s,q)=>s+q[0],0)/pts.length,cy=pts.reduce((s,q)=>s+q[1],0)/pts.length;
+  if((mx+nx*30-cx)**2+(my+ny*30-cy)**2<(mx-nx*30-cx)**2+(my-ny*30-cy)**2){nx=-nx;ny=-ny}
+  const dist=len<3?58:34;let lx=mx+nx*dist,ly=my+ny*dist;lx=Math.max(55,Math.min(c.width-55,lx));ly=Math.max(16,Math.min(c.height-16,ly));
+  x.strokeStyle='#14532d';x.lineWidth=1;x.beginPath();x.moveTo(mx,my);x.lineTo(lx,ly);x.stroke();
+  const txt=(names[i]||'')+' '+fmt(len),w=x.measureText(txt).width+12;
+  x.fillStyle='#fff';x.fillRect(lx-w/2,ly-11,w,22);
+  x.strokeStyle='#14532d';x.strokeRect(lx-w/2,ly-11,w,22);
+  x.fillStyle='#14532d';x.fillText(txt,lx,ly+5)}
+ all.forEach((q,i)=>{x.beginPath();x.arc(q[0],q[1],i===0?7:5,0,7);x.fillStyle=i===0?'#dc2626':'#14532d';x.fill()});
+ $('list').innerHTML=names.slice(0,n).map((nm,i)=>{
+  const a=pts[i],b=pts[(i+1)%pts.length],len=a&&b?(Math.hypot(b[0]-a[0],b[1]-a[1])/SCALE).toFixed(2):'0';
+  return '<div class="row"><label>이름<input value="'+nm+'" onchange="names['+i+']=this.value;save();draw()"></label>'+
+  '<label>길이 m<input type="number" step="0.01" value="'+len+'" onchange="setLen('+i+',this.value)"></label></div>'}).join('');
+ let area=0,per=0;const m=pts.map(q=>[q[0]/SCALE,q[1]/SCALE]);
+ for(let i=0;i<m.length;i++){const a=m[i],b=m[(i+1)%m.length];area+=a[0]*b[1]-b[0]*a[1];per+=Math.hypot(b[0]-a[0],b[1]-a[1])}
+ AREA=Math.abs(area/2);PER=per;
+ if(document.activeElement!==$('AREA_IN'))$('AREA_IN').value=fmt(AREA).replace('m','');
+ if(document.activeElement!==$('PER_IN'))$('PER_IN').value=fmt(PER).replace('m','');
+ $('out1').textContent=pts.length<3?'꼭짓점 '+pts.length+'개':(closed?'원점으로 돌아왔습니다.\n':'아직 안 닫혔습니다.\n')+
+  '면적 '+AREA.toFixed(2)+' ㎡\n둘레 '+PER.toFixed(2)+' m\n→ 2페이지로 자동 전달됩니다.';
+ calc();
+}
+function setSide(i,key,val){ensureSides(i+1);sideState[i][key]=val;
+ if(key==='corner'){sideState[i].cornerSpec=val==='인코너'?'100×100×1200':(val==='아웃코너'?'65×65×1200':'')}
+ save();calc()}
+function opts(list,cur){return list.map(o=>'<option'+(o===cur?' selected':'')+'>'+o+'</option>').join('')}
+function calc(){
+ const A=v('AREA_IN')||AREA,P=v('PER_IN')||PER,H=v('H'),conc=A*H,form=P*H;
+ $('out2').textContent='[내역서·설계변경용 — 1페이지 자동]\n면적 '+A.toFixed(2)+' ㎡ · 둘레 '+P.toFixed(2)+' m\n'+
+  '콘크리트 '+$('CS').value+': '+conc.toFixed(2)+' ㎥\n거푸집: '+form.toFixed(2)+' ㎡\n'+
+  '단열제 '+v('IT')+'mm: '+fmt(A+P*H).replace('m','㎡');
+ // ---- 3페이지: 변마다 딱 한 줄 (선택 + 결과) ----
+ const nn=closed?pts.length:Math.max(0,pts.length-1);
+ ensureSides(nn);
+ const rows=[],lines=[],bySpec={},byCorner={};
+ for(let i=0;i<nn;i++){
+  const st=sideState[i],a=pts[i],b=pts[(i+1)%pts.length];
+  const L=Math.hypot(b[0]-a[0],b[1]-a[1])/SCALE;
+  const fw=parseFloat(st.spec.split('×')[0])*1000,ph=parseFloat(st.spec.split('×')[1])*1000;
+  const tiers=Math.max(1,Math.ceil(st.h/(ph/1000)-1e-9));
+  // 인코너 차감: 우측 코너(이 변) + 좌측 코너(앞 변의 우측)
+  let deduct=0;
+  if(st.corner==='인코너')deduct+=parseFloat(st.cornerSpec)/1000;
+  const prev=sideState[(i-1+nn)%nn];
+  if(nn>1&&prev&&prev.corner==='인코너')deduct+=parseFloat(prev.cornerSpec)/1000;
+  const eff=Math.max(0,L-deduct);
+  const cnt=Math.floor(eff/(fw/1000)+1e-9),cover=cnt*fw/1000,short=eff-cover;
+  const total=cnt*tiers;
+  bySpec[st.spec]=(bySpec[st.spec]||0)+total;
+  if(st.corner!=='없음'){const k=st.corner+' '+st.cornerSpec;byCorner[k]=(byCorner[k]||0)+1}
+  const res=total+'장 잔량 '+fmt(short);
+  lines.push((names[i]||'')+' 높이 '+st.h+'m, 우측 '+st.corner+(st.cornerSpec?' '+st.cornerSpec:'')+', '+res);
+  const cornerSpecs=st.corner==='인코너'?IN_SPECS:OUT_SPECS;
+  rows.push('<div class="side1"><span class="nm">'+(names[i]||'')+'</span>'
+   +'<span>길이 '+fmt(L)+'</span><span>높이</span><input type="number" step="0.1" value="'+st.h+'" onchange="setSide('+i+',\'h\',parseFloat(this.value)||0)">'
+   +'<span>거푸집</span><select onchange="setSide('+i+',\'spec\',this.value)">'+opts(FORM_SPECS,st.spec)+'</select>'
+   +'<span class="res">'+res+'</span></div>');
+ }
+ $('sideRows').innerHTML=nn?rows.join(''):'<p>1페이지에서 평면도를 먼저 그리세요.</p>';
+ const sumParts=Object.keys(bySpec).map(k=>k+' '+bySpec[k]+'장')
+   .concat(Object.keys(byCorner).map(k=>k+' '+byCorner[k]+'개소'));
+ $('summary').innerHTML=nn?'<div class="summary">규격별 합계: '+sumParts.join(', ')+'</div>':'';
+ copy3=lines.join('\n')+(nn?'\n규격별 합계: '+sumParts.join(', '):'');
+ // ---- 3페이지 평면도 (화면에 맞게 확대, 코너 표시) ----
+ const c3=$('cv3');if(c3){const x3=c3.getContext('2d');x3.clearRect(0,0,c3.width,c3.height);cv3pts=[];
+  if(pts.length>1){
+   const xs=pts.map(q=>q[0]),ys=pts.map(q=>q[1]);
+   const minX=Math.min(...xs),maxX=Math.max(...xs),minY=Math.min(...ys),maxY=Math.max(...ys);
+   const s=Math.min((c3.width-220)/Math.max(maxX-minX,1),(c3.height-180)/Math.max(maxY-minY,1));
+   const ox=(c3.width-(maxX-minX)*s)/2,oy=(c3.height-(maxY-minY)*s)/2;
+   cv3pts=pts.map(q=>[ox+(q[0]-minX)*s,oy+(q[1]-minY)*s]);
+   x3.beginPath();cv3pts.forEach((q,i)=>i?x3.lineTo(q[0],q[1]):x3.moveTo(q[0],q[1]));
+   if(closed)x3.closePath();
+   x3.fillStyle='#e0f2fe';x3.fill();x3.strokeStyle='#0369a1';x3.lineWidth=3;x3.stroke();
+   x3.font='bold 13px sans-serif';x3.textAlign='center';
+   const cx=cv3pts.reduce((t,q)=>t+q[0],0)/cv3pts.length,cy=cv3pts.reduce((t,q)=>t+q[1],0)/cv3pts.length;
+   for(let i=0;i<nn;i++){const a=cv3pts[i],b=cv3pts[(i+1)%cv3pts.length];
+    const L=Math.hypot(pts[(i+1)%pts.length][0]-pts[i][0],pts[(i+1)%pts.length][1]-pts[i][1])/SCALE;
+    const st=sideState[i],fw=parseFloat(st.spec.split('×')[0]);
+    let deduct=0;if(st.corner==='인코너')deduct+=parseFloat(st.cornerSpec)/1000;
+    const prev=sideState[(i-1+nn)%nn];if(nn>1&&prev&&prev.corner==='인코너')deduct+=parseFloat(prev.cornerSpec)/1000;
+    const eff=Math.max(0,L-deduct),cnt=Math.floor(eff/fw+1e-9),short=eff-cnt*fw;
+    let mx=(a[0]+b[0])/2,my=(a[1]+b[1])/2;
+    let nx=-(b[1]-a[1]),ny=(b[0]-a[0]);const d=Math.hypot(nx,ny)||1;nx/=d;ny/=d;
+    if((mx+nx*26-cx)**2+(my+ny*26-cy)**2<(mx-nx*26-cx)**2+(my-ny*26-cy)**2){nx=-nx;ny=-ny}
+    x3.fillStyle=short>0.001?'#b91c1c':'#14532d';
+    x3.fillText((names[i]||'')+' '+cnt+'장'+(short>0.001?', '+'잔량 '+fmt(short):''),mx+nx*26,my+ny*26+4)}
+   // 코너 점: 인코너 빨강, 아웃코너 초록
+   cv3pts.forEach((q,vi)=>{const si=(vi-1+nn)%nn,st=sideState[si];
+     x3.beginPath();x3.arc(q[0],q[1],9,0,7);
+     x3.fillStyle=st&&st.corner==='인코너'?'#dc2626':(st&&st.corner==='없음'?'#9ca3af':'#14532d');x3.fill();
+     x3.fillStyle='#fff';x3.font='bold 10px sans-serif';
+     x3.fillText(st&&st.corner==='인코너'?'인':(st&&st.corner==='없음'?'–':'아'),q[0],q[1]+3);x3.font='bold 13px sans-serif'});
+  }}
+}
+function copyText(id){navigator.clipboard&&navigator.clipboard.writeText($(id).textContent)}
+function copyOut3(){navigator.clipboard&&navigator.clipboard.writeText(copy3)}
+if(!load()){
+  // 예시 치수: 10.00 × 6.00 직사각형 (지우기로 비우고 다시 그릴 수 있음)
+  pts=[[80,80],[480,80],[480,320],[80,320]];names=['A변','B변','C변','D변'];closed=true;SCALE=40;
+}
+draw();
+</script></body></html>
